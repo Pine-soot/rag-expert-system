@@ -1,0 +1,19 @@
+# 环境变量（含密钥，绝对不提交）
+.env
+
+# 虚拟环境
+venv/
+.venv/
+
+# 向量数据库（本地生成，无需提交）
+chroma_db/
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+*.pyo
+.mypy_cache/
+
+# 临时文件与测试脚本
+temp*.pdf
+test_*.py

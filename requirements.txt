@@ -1,0 +1,9 @@
+streamlit
+langchain
+langchain-community
+langchain-chroma
+langchain-openai
+dashscope
+chromadb
+pymupdf
+python-dotenv
