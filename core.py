@@ -12,14 +12,14 @@ from langchain_core.messages import HumanMessage, AIMessage
 
 load_dotenv()
 
+
 class RAGAssistant:
     def __init__(self):
-        # 0. 强校验环境变量
         api_key = os.getenv("ALIYUN_API_KEY")
         if not api_key:
             raise ValueError("未找到 ALIYUN_API_KEY，请检查 .env 文件。")
 
-        # 1. 初始化 阿里百炼的大模型 (调用 OpenAI 兼容接口)
+        # 走 OpenAI 兼容接口调用 qwen-plus，temperature 低一点减少废话
         self.llm = ChatOpenAI(
             model="qwen-plus",
             api_key=api_key,
@@ -28,7 +28,7 @@ class RAGAssistant:
             streaming=True
         )
 
-        # 2. 初始化 阿里百炼的通用文本向量模型 (使用原生 DashScope 接口，避免 OpenAI 兼容层的 BUG)
+        # DashScope 原生接口做 embedding；用兼容层会有格式问题，踩过坑
         self.embeddings = DashScopeEmbeddings(
             model="text-embedding-v3",
             dashscope_api_key=api_key,
@@ -37,7 +37,7 @@ class RAGAssistant:
         self.persist_directory = "./chroma_db"
         self.vector_db = None
 
-        # 尝试热启动加载已有本地库
+        # 目录存在就直接加载，省去重新向量化的时间
         if os.path.exists(self.persist_directory):
             try:
                 self.vector_db = Chroma(
@@ -49,41 +49,39 @@ class RAGAssistant:
                 print(f"本地向量库加载失败: {e}")
 
     def process_document(self, file_path: str):
-        """阶段一：PDF 加载与清洗向量化（增量追加，不覆盖）"""
+        """PDF 解析 → 分块 → 写入向量库（追加模式，不覆盖现有内容）"""
         loader = PyMuPDFLoader(file_path)
         docs = loader.load()
 
         splitter = RecursiveCharacterTextSplitter(chunk_size=800, chunk_overlap=100)
         split_docs = splitter.split_documents(docs)
 
-        # ✅ 过滤空文本块（防止全图页导致 Chroma upsert 崩溃）
+        # 纯图片 PDF 解析出来全是空串，过滤掉，否则 Chroma 写入会报错
         split_docs = [doc for doc in split_docs if len(doc.page_content.strip()) > 10]
 
         if not split_docs:
             return "⚠️ 该文档未能提取到有效文本（可能是纯图片 PDF），请尝试其他文档。"
 
-        # ✅ 增量追加：不再清空旧库，直接追加新文档
         if self.vector_db is None:
-            # 首次建库
             self.vector_db = Chroma.from_documents(
                 documents=split_docs,
                 embedding=self.embeddings,
                 persist_directory=self.persist_directory
             )
         else:
-            # 追加新文档到现有库
             self.vector_db.add_documents(split_docs)
 
         return f"✅ 文档解析完成，共写入 {len(split_docs)} 个知识块！"
 
     def get_answer_chain(self):
-        """阶段二：构建带记忆的问答链"""
+        """构建带对话记忆的检索问答链"""
         if not self.vector_db:
             return None
 
         retriever = self.vector_db.as_retriever(search_kwargs={"k": 5})
 
-        # 1. 历史感知检索 Prompt：根据对话历史重写用户查询，以便能去向量库里精准搜到内容
+        # 第一步：把带代词的追问改写成独立查询，再去向量库检索
+        # 否则"它是什么意思"这类问题检索不到任何东西
         contextualize_q_system_prompt = (
             "给定聊天历史记录和最新的用户问题（该问题可能引用了历史记录中的上下文），"
             "请生成一个可以无需聊天历史记录即可独立理解的检索查询。"
@@ -98,9 +96,9 @@ class RAGAssistant:
             self.llm, retriever, contextualize_q_prompt
         )
 
-        # 2. 问答 Prompt：要求大模型输出规范的 LaTeX 公式格式
+        # 第二步：回答 prompt，强制 LaTeX 格式输出，避免公式渲染乱掉
         system_prompt = (
-            "你是一个基于垂直领域文档的 AI 助手。"
+            "你是一个基于垂直领域文档的问答助手。"
             "请根据以下提供的【背景资料】直接回答用户问题。如果资料中无法找到答案，请如实说明。\n\n"
             "【格式要求】：\n"
             "- 如需输出数学公式或变量，行内公式请用 $...$，独立公式块请用 $$...$$。\n"

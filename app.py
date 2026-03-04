@@ -7,7 +7,7 @@ from langchain_core.messages import HumanMessage, AIMessage
 st.set_page_config(page_title="垂直领域 AI 助手", layout="wide")
 st.title("🤖 垂直领域 RAG 实战助手")
 
-# ─────────────────────────── 1. 初始化后端（只在首次启动时创建一次）───────────────────────────
+# 只在第一次运行时初始化，后续 Streamlit 重绘不会重复创建
 if "rag" not in st.session_state:
     try:
         st.session_state.rag = RAGAssistant()
@@ -15,11 +15,10 @@ if "rag" not in st.session_state:
         st.error(f"⚠️ 初始化失败: {e}\n\n请检查 ALIYUN_API_KEY 是否已配置在 .env 文件。")
         st.stop()
 
-# ─────────────────────────── 2. 初始化会话状态 ───────────────────────────
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
-# ─────────────────────────── 3. 侧边栏：上传文件 ───────────────────────────
+# ── 侧边栏：文档管理 ──────────────────────────────────────────────────────────
 with st.sidebar:
     st.header("📂 文档管理")
     st.info("💡 支持上传多份文档，知识库会自动累积，不会互相覆盖。")
@@ -27,17 +26,17 @@ with st.sidebar:
     uploaded_file = st.file_uploader(
         "上传 PDF 文件（增量追加到知识库）",
         type="pdf",
-        # 用文件名作为 key：当上传"不同文件"时才触发重载，相同文件名不重复处理
         key="pdf_uploader"
     )
 
-    # ✅ 用 session_state 记录已处理过的文件（dict），防止 Streamlit 重绘时反复触发上传逻辑
+    # 用 dict 记录已处理文件，key 为"文件名+大小"，防止重绘时重复解析
     if "processed_files" not in st.session_state:
         st.session_state.processed_files = {}
 
     if uploaded_file is not None:
         file_id = f"{uploaded_file.name}_{uploaded_file.size}"
         if file_id not in st.session_state.processed_files:
+            # 写临时文件给 PyMuPDF 读，读完立刻删
             with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
                 tmp.write(uploaded_file.getbuffer())
                 temp_path = tmp.name
@@ -55,7 +54,7 @@ with st.sidebar:
                     except Exception:
                         pass
 
-    # 已上传文件列表 + 逐个删除
+    # 已载入文档列表，每行一个删除按钮
     if st.session_state.processed_files:
         st.markdown("---")
         st.markdown("**已载入文档：**")
@@ -69,7 +68,6 @@ with st.sidebar:
         if to_delete is not None:
             info = st.session_state.processed_files[to_delete]
             try:
-                # 按文件标识检索并删除该文档的所有 chunks
                 db = st.session_state.rag.vector_db
                 if db:
                     results = db.get(where={"source_file": to_delete})
@@ -82,7 +80,6 @@ with st.sidebar:
             except Exception as e:
                 st.error(f"删除失败: {e}")
 
-    # 清空知识库的按钮
     st.markdown("---")
     if st.button("🗑️ 清空全部知识库", use_container_width=True):
         import shutil
@@ -96,13 +93,12 @@ with st.sidebar:
         st.rerun()
 
 
-# ─────────────────────────── 4. 聊天界面 ───────────────────────────
-# 展示历史消息
+# ── 聊天区域 ──────────────────────────────────────────────────────────────────
 for message in st.session_state.messages:
     with st.chat_message(message["role"]):
         st.markdown(message["content"])
 
-# 构建发送给 LangChain 的历史对象
+# 把 session 消息转成 LangChain 的 Message 对象列表
 chat_history_for_chain = []
 for msg in st.session_state.messages:
     if msg["role"] == "user":
@@ -110,7 +106,6 @@ for msg in st.session_state.messages:
     else:
         chat_history_for_chain.append(AIMessage(content=msg["content"]))
 
-# 用户输入
 if prompt := st.chat_input("请输入问题..."):
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
